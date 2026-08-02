@@ -1,32 +1,33 @@
-"""CLI entrypoint: run the coding agent end-to-end on a target repository.
 
-Usage:
-     organise and search their notes."
-python main.py /path/to/node-easy-notes-app \
-        --request "Improve the application so users can better
-The repo must already be cloned locally (this tool does not fetch it for you).
-"""
+"""CLI entrypoint: run the coding agent end-to-end on a target repository."""
 import argparse
 import os
 import sys
 
 from agent.agent import CodingAgent, READ_ONLY_TOOL_SCHEMAS, WRITE_TOOL_SCHEMAS
 
-
 PLAN_SYSTEM = """You are a senior software engineer exploring an unfamiliar codebase.
 You have READ-ONLY tools: list_directory, read_file, search_files, run_command.
+
+IMPORTANT: This environment is Windows. Prefer list_directory and read_file over
+run_command for browsing files — shell commands like `find`, `ls -R`, or Unix flags
+may not work reliably here. Use run_command sparingly, mainly for `git ls-files` or
+`git log`. Never call the same tool with the exact same arguments more than once —
+if a command's output looks empty or wrong, try a different tool instead of repeating it.
+
+You have a strict budget: after at most 15 tool calls total, you MUST stop exploring
+and output your final plan in the format below, even if you feel exploration is incomplete.
+
 Your ONLY job in this phase is to explore and produce a plan — do not write any code yet,
 and you have no write tools available anyway.
 
-Explore thoroughly before proposing anything:
+Explore thoroughly but efficiently:
 - Read top-level docs (README, package.json) to learn the stack and how it's structured.
 - Identify the backend (routes/controllers/models) and frontend (components/pages/services)
   layers relevant to the request, and how they talk to each other (REST routes, DB schema).
 - Look at how an existing, similar feature is implemented end-to-end (model -> route ->
   service -> UI) so your plan follows the codebase's existing conventions instead of
   inventing a new pattern.
-- Use run_command for things like `find . -name "*.js" -not -path "*/node_modules/*"`,
-  `cat package.json`, `git ls-files`.
 
 When you are done exploring, respond with plain text (no further tool calls) containing a
 concise execution plan in exactly this format:
@@ -48,6 +49,12 @@ IMPLEMENT_SYSTEM = """You are a senior software engineer implementing an approve
 a real repository. Tools available: list_directory, read_file, search_files, run_command,
 write_file, edit_file.
 
+IMPORTANT: The approved plan below already lists the exact file paths to touch, verified
+during exploration. Use those paths directly with read_file — do NOT re-explore the repo
+structure from scratch or guess at different paths (e.g. "src/...") unless a path from the
+plan genuinely returns a "does not exist" error. This environment is Windows; never repeat
+an identical tool call.
+
 Rules:
 - Preserve all existing functionality — do not remove or break existing routes, models,
   components, or tests. This is an additive change.
@@ -60,6 +67,7 @@ Rules:
 - After making changes, use run_command to sanity-check where reasonable, e.g.
   `node -c path/to/file.js` for syntax, or `git diff --stat` to see the shape of your change.
 - Keep the change scoped to what the plan describes.
+- You have a budget of at most 35 tool calls. Stop and summarize once implementation is done.
 
 When you are fully done, respond with plain text (no further tool calls) giving a short,
 high-level summary of what you changed. Do not just restate the plan.
@@ -68,11 +76,18 @@ high-level summary of what you changed. Do not just restate the plan.
 SUMMARY_SYSTEM = """You are writing a short changelog entry for a pull request.
 READ-ONLY tools are available; use run_command with `git status` and `git diff` to see
 exactly what was changed, then summarize the ACTUAL diff (not your memory of the plan).
+Do not repeat the same tool call with identical arguments more than once.
 
 Respond in exactly this format:
 
 ## What changed
 (bullet list, user-facing framing)
+
+## Why
+(1-3 sentences tying it back to the product request)
+
+## Notes / trade-offs
+(assumptions made, anything a reviewer should double-check, follow-ups not done)
 """
 
 
@@ -82,6 +97,8 @@ def main():
     parser.add_argument("--request", required=True, help="Product request, in plain English")
     parser.add_argument("--auto-approve", action="store_true",
                          help="Skip the manual pause between the plan and implementation phases")
+    parser.add_argument("--plan-file", default=None,
+                         help="Path to an existing plan file to reuse instead of running Phase 1")
     args = parser.parse_args()
 
     repo = os.path.abspath(args.repo)
@@ -91,17 +108,28 @@ def main():
 
     agent = CodingAgent(repo)
 
-    print("=" * 70)
-    print("PHASE 1/3 — Explore & Plan")
-    print("=" * 70)
-    plan = agent.run_phase(
-        system=PLAN_SYSTEM,
-        user_message=f"Product request: {args.request}",
-        tool_schemas=READ_ONLY_TOOL_SCHEMAS,
-    )
-    print("\n" + plan + "\n")
-    with open(os.path.join(repo, "AGENT_PLAN.md"), "w") as f:
-        f.write(plan)
+    if args.plan_file:
+        print("=" * 70)
+        print(f"PHASE 1/3 — SKIPPED (reusing plan from {args.plan_file})")
+        print("=" * 70)
+        with open(args.plan_file, "r", encoding="utf-8") as f:
+            plan = f.read()
+        print("\n" + plan + "\n")
+    else:
+        print("=" * 70)
+        print("PHASE 1/3 — Explore & Plan")
+        print("=" * 70)
+        plan = agent.run_phase(
+            system=PLAN_SYSTEM,
+            user_message=f"Product request: {args.request}",
+            tool_schemas=READ_ONLY_TOOL_SCHEMAS,
+        )
+        if not plan:
+            print("ERROR: Phase 1 returned no plan (likely hit max turns or an API failure). Try rerunning.")
+            sys.exit(1)
+        print("\n" + plan + "\n")
+        with open(os.path.join(repo, "AGENT_PLAN.md"), "w", encoding="utf-8") as f:
+            f.write(plan)
 
     if not args.auto_approve:
         resp = input("Proceed with implementation? [y/N]: ").strip().lower()
@@ -121,6 +149,10 @@ def main():
         ),
         tool_schemas=WRITE_TOOL_SCHEMAS,
     )
+    if not impl_notes:
+        print("ERROR: Phase 2 returned no summary (likely hit max turns or an API failure). "
+              "Check the repo with `git diff` to see what was changed so far.")
+        sys.exit(1)
     print("\n" + impl_notes + "\n")
 
     print("=" * 70)
@@ -131,8 +163,12 @@ def main():
         user_message=f"Original product request: {args.request}\n\nSummarize the actual changes made.",
         tool_schemas=READ_ONLY_TOOL_SCHEMAS,
     )
+    if not summary:
+        print("ERROR: Phase 3 returned no summary. The implementation may have still succeeded — "
+              "check `git diff` in the repo manually.")
+        sys.exit(1)
     print("\n" + summary + "\n")
-    with open(os.path.join(repo, "AGENT_SUMMARY.md"), "w") as f:
+    with open(os.path.join(repo, "AGENT_SUMMARY.md"), "w", encoding="utf-8") as f:
         f.write(summary)
 
     print("Done. AGENT_PLAN.md and AGENT_SUMMARY.md were written into the repo.")

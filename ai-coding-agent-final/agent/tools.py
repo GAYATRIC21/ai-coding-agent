@@ -11,7 +11,7 @@ import re
 import subprocess
 from pathlib import Path
 
-MAX_FILE_BYTES = 40_000       # cap how much of a single file we paste into context
+MAX_FILE_BYTES = 8_000       # cap how much of a single file we paste into context
 MAX_SEARCH_RESULTS = 60
 
 IGNORE_DIRS = {".git", "node_modules", "dist", "build", ".idea", ".vscode", "target", "__pycache__"}
