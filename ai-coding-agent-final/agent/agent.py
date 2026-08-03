@@ -7,7 +7,7 @@ from groq import Groq
 from . import tools as T
 
 MODEL = "openai/gpt-oss-20b"
-MAX_TOKENS = 8192
+MAX_TOKENS = 2048
 MAX_TURNS = 40
 
 READ_ONLY_TOOL_SCHEMAS = [
@@ -131,10 +131,11 @@ class CodingAgent:
             {"role": "system", "content": system},
             {"role": "user", "content": user_message},
         ]
+        seen_calls = set()
         for _ in range(max_turns):
             # Keep the payload bounded: system + first user message + only the
             # most recent exchanges, so token usage doesn't grow unboundedly.
-            trimmed = messages[:2] + messages[-12:] if len(messages) > 14 else messages
+            trimmed = messages[:2] + messages[-6:] if len(messages) > 8 else messages
 
             resp = None
             for attempt in range(5):
@@ -176,7 +177,7 @@ class CodingAgent:
                 ],
             })
 
-            seen_this_turn = set()
+            
             for tc in tool_calls:
                 name = tc.function.name
                 try:
@@ -184,15 +185,15 @@ class CodingAgent:
                 except json.JSONDecodeError:
                     args = {}
                 key = (name, json.dumps(args, sort_keys=True))
-                if key in seen_this_turn:
+                if key in seen_calls:
                     result = "SKIPPED: duplicate call in the same turn, reuse the earlier result instead."
                 else:
-                    seen_this_turn.add(key)
+                    seen_calls.add(key)
                     print(f"  [tool] {name}({args})")
                     result = self._dispatch(name, args)
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tc.id,
-                    "content": result[:1500],
+                    "content": result[:800],
                 })
         return "ERROR: max turns reached without a final text answer."

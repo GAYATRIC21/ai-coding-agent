@@ -124,7 +124,8 @@ def main():
             user_message=f"Product request: {args.request}",
             tool_schemas=READ_ONLY_TOOL_SCHEMAS,
         )
-        if not plan:
+        if not plan or plan.strip().startswith("ERROR"):
+
             print("ERROR: Phase 1 returned no plan (likely hit max turns or an API failure). Try rerunning.")
             sys.exit(1)
         print("\n" + plan + "\n")
@@ -149,7 +150,7 @@ def main():
         ),
         tool_schemas=WRITE_TOOL_SCHEMAS,
     )
-    if not impl_notes:
+    if not impl_notes or impl_notes.strip().startswith("ERROR"):
         print("ERROR: Phase 2 returned no summary (likely hit max turns or an API failure). "
               "Check the repo with `git diff` to see what was changed so far.")
         sys.exit(1)
@@ -163,7 +164,7 @@ def main():
         user_message=f"Original product request: {args.request}\n\nSummarize the actual changes made.",
         tool_schemas=READ_ONLY_TOOL_SCHEMAS,
     )
-    if not summary:
+    if not summary or summary.strip().startswith("ERROR"):
         print("ERROR: Phase 3 returned no summary. The implementation may have still succeeded — "
               "check `git diff` in the repo manually.")
         sys.exit(1)
